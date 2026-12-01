@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Idempotent Payment Verification and Thin Backends Without Over-Engineering — Minh Tran</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="site-nav">
+      <a class="brand" href="index.html">minhtran.dev / notes</a>
+      <nav class="nav-links">
+        <a href="index.html">← All Articles</a>
+        <a href="https://github.com/minhtranbuild">GitHub</a>
+      </nav>
+    </header>
+
+    <article>
+      <div class="tag-row">
+        <span class="tag">Backend Architecture</span>
+        <span class="tag">Opinion &amp; Systems</span>
+        <span class="tag">Python / Payments</span>
+      </div>
+      <h1>Why Micro-Tools Should Skip Heavy Backends—And How to Keep Payment Verification Idempotent When You Need One</h1>
+      <p class="meta">By Minh Tran · Dec 1, 2026 · Engineering opinion &amp; architecture notes</p>
+
+      <div class="callout">
+        <strong>Core Thesis:</strong> Most solo tools and early B2B utilities fail from maintenance drag, not missing microservices. Keep stateless computation client-side whenever possible, and when you introduce a backend for billing or webhooks, enforce strict idempotency keys and monotonic state transitions from day one.
+      </div>
+
+      <h2>The Hidden Tax of Defaulting to Full-Stack SaaS Boilerplate</h2>
+      <p>Spinning up a managed Postgres cluster, Redis queue, ORM migrations, and auth middleware for a 300-line invoice calculator or rate utility solves problems you do not have yet. In practice, pushing deterministic math and export generation into the browser cuts hosting cost to zero while keeping p99 latency under 10ms.</p>
+      <p>The boundary is clear: a server only belongs where untrusted clients cannot hold secrets or verify external settlement—such as webhook signature verification, rate-limited API proxies, or server-side ledger state.</p>
+
+      <h2>Designing an Idempotent Settlement Endpoint in Python</h2>
+      <p>Once a backend verifies payment receipts or webhook callbacks, network retries become your primary correctness hazard. Clients refresh mid-flight; webhook providers retry timeouts. Every verification handler must treat duplicate deliveries as a normal path:</p>
+<pre><code>import hashlib
+import sqlite3
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class SettlementResult:
+    reference: str
+    status: str  # "SETTLED" | "ALREADY_PROCESSED"
+
+def verify_and_record(conn: sqlite3.Connection, external_tx_id: str, expected_cents: int, paid_cents: int) -&gt; SettlementResult:
+    if paid_cents &lt; expected_cents:
+        raise ValueError(f"Underpayment rejected: {paid_cents} &lt; {expected_cents}")
+
+    idem_key = hashlib.sha256(external_tx_id.encode("utf-8")).hexdigest()
+    with conn:
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO settlements (idem_key, external_tx_id, amount_cents, status)
+            VALUES (?, ?, ?, 'SETTLED')
+            """,
+            (idem_key, external_tx_id, paid_cents),
+        )
+        if cur.rowcount == 0:
+            return SettlementResult(reference=external_tx_id, status="ALREADY_PROCESSED")
+    return SettlementResult(reference=external_tx_id, status="SETTLED")</code></pre>
+
+      <h2>Three Rules That Prevent Silent Data Corruption</h2>
+      <ol>
+        <li><strong>Enforce uniqueness in storage, not memory:</strong> An in-process dictionary check before <code>INSERT</code> fails under concurrent requests; let a <code>UNIQUE</code> index or <code>INSERT OR IGNORE</code> decide who won the race.</li>
+        <li><strong>Separate reconciliation proofs from UI state:</strong> Store the immutable external transaction reference alongside expected vs. observed amounts so support disputes are auditable without re-querying third-party APIs.</li>
+        <li><strong>Keep transitions monotonic:</strong> Never allow an older retry event to overwrite <code>SETTLED</code> back to <code>PENDING</code>.</li>
+      </ol>
+
+      <h2>Conclusion</h2>
+      <p>Choosing boring architecture is a competitive advantage: zero-ops static tooling for pure client workflows, paired with small, strictly idempotent storage boundaries wherever real money or external state enters the system.</p>
+    </article>
+
+    <footer class="site-foot">
+      <span><a href="index.html">← Back to Articles</a></span>
+      <span><a href="https://github.com/minhtranbuild">github.com/minhtranbuild</a></span>
+    </footer>
+  </div>
+</body>
+</html>
