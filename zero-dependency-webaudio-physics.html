@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Zero-Dependency Procedural WebAudio and Sandboxed Canvas Apps — Minh Tran</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="site-nav">
+      <a class="brand" href="index.html">minhtran.dev / notes</a>
+      <nav class="nav-links">
+        <a href="index.html">← All Articles</a>
+        <a href="https://github.com/minhtranbuild">GitHub</a>
+      </nav>
+    </header>
+
+    <article>
+      <div class="tag-row">
+        <span class="tag">Frontend Architecture</span>
+        <span class="tag">WebAudio API</span>
+        <span class="tag">Canvas 2D</span>
+      </div>
+      <h1>Building Zero-Dependency Procedural WebAudio and Sandboxed-Iframe-Safe Canvas Apps</h1>
+      <p class="meta">By Minh Tran · Nov 29, 2026 · Production engineering notes</p>
+
+      <div class="callout">
+        <strong>Why zero dependencies?</strong> Shipping a single ~1 MB static bundle without audio MP3 packs or bundler runtime overhead eliminates asset 404s inside embedded portals (such as itch.io iframes) and keeps cold boot under 200ms.
+      </div>
+
+      <h2>1. Fixing the iOS Safari <code>"interrupted"</code> AudioContext Trap</h2>
+      <p>Most WebAudio tutorials only check <code>ctx.state === "suspended"</code> when unlocking audio on the first tap. On iOS Safari, backgrounding the tab or switching apps puts the context into <code>"interrupted"</code>—meaning checking only <code>"suspended"</code> leaves audio permanently dead when the user returns:</p>
+<pre><code>unlock() {
+  if (!this.ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    this.ctx = new AC();
+    this.master = this.ctx.createGain();
+    this.master.gain.value = this.muted ? 0 : 0.4;
+    this.master.connect(this.ctx.destination);
+  }
+  if (this.ctx &amp;&amp; this.ctx.state !== "running") {
+    this.ctx.resume().catch(() =&gt; {});
+  }
+}</code></pre>
+      <p>Equally important: guard any <code>requestAnimationFrame</code> sequencer step with <code>if (this.ctx.state !== "running") return;</code> so backgrounded frames do not queue dozens of scheduled oscillators onto a frozen audio clock that blast simultaneously upon resume.</p>
+
+      <h2>2. Avoiding WebAudio <code>linearRamp</code> Clicks on Rapid Taps</h2>
+      <p>When building a hold-to-charge synth sound, calling <code>setTargetAtTime</code> to fade out while an initial 80ms <code>linearRampToValueAtTime</code> is still active creates gain discontinuities and audible pops. Always cancel prior automation and anchor the current gain value first:</p>
+<pre><code>stopChargeLoop() {
+  if (!this.chargeOsc) return;
+  const now = this.ctx.currentTime;
+  this.chargeGain.gain.cancelScheduledValues(now);
+  this.chargeGain.gain.setValueAtTime(this.chargeGain.gain.value, now);
+  this.chargeGain.gain.setTargetAtTime(0.0001, now, 0.015);
+  this.chargeOsc.stop(now + 0.05);
+  this.chargeOsc = null;
+}</code></pre>
+
+      <h2>3. Three Silent Killers Inside Third-Party Embed Iframes</h2>
+      <p>Deploying interactive apps inside cross-origin sandboxed iframes exposes three common crashes that rarely show up on <code>localhost</code>:</p>
+      <ul>
+        <li><strong>Uncaught <code>localStorage</code> <code>SecurityError</code>:</strong> Strict third-party storage policies throw on <code>localStorage.getItem()</code> at module startup. Always wrap persistence helpers in <code>try/catch</code>.</li>
+        <li><strong>Missing <code>ctx.roundRect()</code> on older WebViews:</strong> Always include an <code>arcTo</code> path fallback guarded by <code>typeof ctx.roundRect === "function"</code> and clamp corner radius to <code>Math.min(r, w * 0.5, h * 0.5)</code>.</li>
+        <li><strong>Stuck Held Inputs on Tab Blur:</strong> Pressing Space or holding pointer down and clicking outside an iframe prevents <code>keyup</code> or <code>pointerup</code> from firing inside it. Always capture pointers via <code>setPointerCapture</code> and reset input flags on <code>window.blur</code> and <code>visibilitychange</code>.</li>
+      </ul>
+
+      <h2>4. Responsive Aspect Locking Without Flex-Auto Collapse</h2>
+      <p>Inside mobile browsers with dynamic address bars, pairing <code>aspect-ratio</code> with <code>height: 100%</code> inside flex containers can collapse canvas height on older WebKit builds. Explicit viewport bounds avoid ambiguity across every screen ratio:</p>
+<pre><code>#stage {
+  width: min(100vw, calc(100dvh * 9 / 16));
+  height: min(100dvh, calc(100vw * 16 / 9));
+}</code></pre>
+
+      <h2>Takeaway</h2>
+      <p>Resilient browser engineering rarely requires heavy frameworks—most production stability comes from respecting host-environment constraints around audio clocks, iframe sandboxes, pointer capture, and DPR backing stores.</p>
+    </article>
+
+    <footer class="site-foot">
+      <span><a href="index.html">← Back to Articles</a></span>
+      <span><a href="https://github.com/minhtranbuild">github.com/minhtranbuild</a></span>
+    </footer>
+  </div>
+</body>
+</html>

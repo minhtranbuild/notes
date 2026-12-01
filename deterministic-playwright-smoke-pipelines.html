@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Deterministic Browser E2E Verification with Python Playwright — Minh Tran</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header class="site-nav">
+      <a class="brand" href="index.html">minhtran.dev / notes</a>
+      <nav class="nav-links">
+        <a href="index.html">← All Articles</a>
+        <a href="https://github.com/minhtranbuild">GitHub</a>
+      </nav>
+    </header>
+
+    <article>
+      <div class="tag-row">
+        <span class="tag">Testing &amp; Observability</span>
+        <span class="tag">Python</span>
+        <span class="tag">Playwright</span>
+      </div>
+      <h1>Deterministic Browser E2E Verification with Python Playwright and Ephemeral HTTP Servers</h1>
+      <p class="meta">By Minh Tran · Nov 29, 2026 · Tested on Python 3.12 + Playwright</p>
+
+      <div class="callout">
+        <strong>TL;DR:</strong> Stop testing static builds over <code>file://</code> URLs or hardcoding port <code>8000</code>. Spin up a port-zero <code>socketserver.TCPServer</code> thread inside Python, subscribe to <code>pageerror</code>, <code>console</code>, and <code>requestfailed</code> listeners before navigation, and assert actual layout geometry plus state transitions.
+      </div>
+
+      <h2>Why Static File Checks and Sleep-Based Tests Fail in CI</h2>
+      <p>Browser tests for single-page web apps and HTML5 Canvas games routinely pass locally while failing silently in deployment. Three bugs appear most often:</p>
+      <ul>
+        <li><strong>CORS and storage differences on <code>file://</code>:</strong> Relative fetches, <code>localStorage</code> origin rules, and image CORS flags behave differently from HTTP origins.</li>
+        <li><strong>Hardcoded port collisions:</strong> Binding port <code>8080</code> or <code>8000</code> in CI causes flaky <code>Address already in use</code> failures when parallel jobs overlap.</li>
+        <li><strong>False-positive HTTP 200 checks:</strong> Checking only page load status misses uncaught runtime <code>TypeError</code> exceptions, missing asset requests, and horizontal viewport overflow on mobile screens.</li>
+      </ul>
+
+      <h2>1. Zero-Collision Ephemeral HTTP Server Harness</h2>
+      <p>Passing port <code>0</code> to Python's standard-library <code>TCPServer</code> instructs the OS kernel to assign an unused ephemeral port immediately, which you retrieve via <code>httpd.server_address[1]</code>:</p>
+<pre><code>import http.server
+import socketserver
+import threading
+import pathlib
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, directory: str, **kwargs):
+        super().__init__(*args, directory=directory, **kwargs)
+
+    def log_message(self, format, *args):
+        pass  # Keep test stdout clean
+
+def start_static_server(root: pathlib.Path):
+    handler = lambda *a, **kw: QuietHandler(*a, directory=str(root), **kw)
+    httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    return httpd, port</code></pre>
+
+      <h2>2. Attach Error Telemetry Before <code>page.goto()</code></h2>
+      <p>Register <code>pageerror</code>, <code>console</code>, and <code>requestfailed</code> handlers immediately after creating the page—never after navigation—so module-evaluation errors and broken relative paths are captured deterministically:</p>
+<pre><code>from playwright.sync_api import sync_playwright
+
+def run_smoke_suite(root: pathlib.Path):
+    httpd, port = start_static_server(root)
+    errors, failed_reqs = [], []
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={"width": 720, "height": 1280})
+            page.on("pageerror", lambda err: errors.append(f"pageerror: {err}"))
+            page.on(
+                "console",
+                lambda msg: errors.append(f"console.error: {msg.text}")
+                if msg.type == "error" else None,
+            )
+            page.on(
+                "requestfailed",
+                lambda req: failed_reqs.append(f"{req.url}: {req.failure}"),
+            )
+
+            page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="networkidle")
+            metrics = page.evaluate("""() =&gt; ({
+                scrollW: document.documentElement.scrollWidth,
+                scrollH: document.documentElement.scrollHeight,
+                innerW: window.innerWidth,
+                innerH: window.innerHeight
+            })""")
+            assert metrics["scrollW"] &lt;= metrics["innerW"], metrics
+            assert metrics["scrollH"] &lt;= metrics["innerH"], metrics
+            browser.close()
+    finally:
+        httpd.shutdown()
+
+    assert not errors and not failed_reqs, f"Detected failures: {errors} {failed_reqs}"</code></pre>
+
+      <h2>3. Verifying Canvas Mechanics Without Brittle Pixel Diffs</h2>
+      <p>Pixel-by-pixel screenshot diffs break on subtle antialiasing differences across Linux CI runners and local GPUs. Instead, pair real pointer/keyboard inputs with a tiny read-only state probe on <code>window</code>:</p>
+      <ol>
+        <li>Drive real <code>page.mouse.click(x, y)</code> and <code>page.keyboard.down()</code> events rather than mutating state directly.</li>
+        <li>Poll a lightweight read-only state accessor (<code>screen</code>, <code>levelIdx</code>, entity coordinates, timers) with explicit timeouts.</li>
+        <li>Always test at least two aspect ratios—such as <code>720×1280</code> mobile portrait and <code>1280×800</code> desktop embed—and dispatch <code>window.dispatchEvent(new Event('blur'))</code> while holding an input key to verify held-state cleanup.</li>
+      </ol>
+
+      <h2>Conclusion</h2>
+      <p>Combining an ephemeral Python HTTP server with pre-navigation Playwright listeners catches 95% of production regressions—missing assets, mobile overflow, sandbox exceptions, and unwinnable game states—in under 5 seconds of CI runtime with zero external test infrastructure.</p>
+    </article>
+
+    <footer class="site-foot">
+      <span><a href="index.html">← Back to Articles</a></span>
+      <span><a href="https://github.com/minhtranbuild">github.com/minhtranbuild</a></span>
+    </footer>
+  </div>
+</body>
+</html>
